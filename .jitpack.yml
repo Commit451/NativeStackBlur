@@ -1,1 +1,7 @@
 jdk: openjdk11
+before_install:
+  - export COMPILER_JAVA_HOME="$JAVA_HOME"
+  - sdk install java 25.0.5.1+2-tem
+  - sdk use java 25.0.5.1+2-tem
+install:
+  - ./gradlew build publishToMavenLocal --warning-mode all "-Dorg.gradle.java.installations.paths=$COMPILER_JAVA_HOME,$JAVA_HOME"

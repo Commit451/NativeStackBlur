@@ -1,10 +1,135 @@
 name: Build
 on: [pull_request, push]
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      PUBLICATION_REPOSITORY: ${{ github.workspace }}/.publication-maven
     steps:
       - name: Checkout the code
-        uses: actions/checkout@v2
-      - name: Build the app
-        run: ./gradlew build
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the compiler JDK and Gradle runtime
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            11
+            25
+      - name: Validate the Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v6.4.1
+      - name: Build, test, lint and stage the publication locally
+        run: >-
+          ./gradlew --stacktrace --warning-mode all
+          "-Dorg.gradle.java.installations.paths=$JAVA_HOME_11_X64,$JAVA_HOME"
+          "-Dmaven.repo.local=$PUBLICATION_REPOSITORY"
+          clean build buildEnvironment :app:bundleRelease :app:lintRelease :nativestackblur:lintRelease
+          :nativestackblur:publishToMavenLocal
+      - name: Compile an independent Java and Kotlin publication consumer
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import textwrap
+          import xml.etree.ElementTree as ET
+
+          repository = Path(os.environ["PUBLICATION_REPOSITORY"])
+          poms = list(repository.glob("com/commit451/nativestackblur/nativestackblur/*/*.pom"))
+          assert len(poms) == 1, "Expected exactly one locally published library POM"
+          pom = ET.parse(poms[0]).getroot()
+          namespace = {"m": "http://maven.apache.org/POM/4.0.0"}
+          coordinates = ":".join(pom.findtext(f"m:{key}", namespaces=namespace)
+                                 for key in ("groupId", "artifactId", "version"))
+          consumer = Path(os.environ["RUNNER_TEMP"]) / "nativestackblur-consumer"
+          (consumer / "gradle").mkdir(parents=True)
+          shutil.copyfile("gradle/libs.versions.toml", consumer / "gradle/libs.versions.toml")
+          files = {
+              "settings.gradle.kts": '''
+                  pluginManagement {
+                      repositories { google(); mavenCentral(); gradlePluginPortal() }
+                  }
+                  dependencyResolutionManagement {
+                      repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+                      repositories {
+                          exclusiveContent {
+                              forRepository {
+                                  maven { url = uri(providers.environmentVariable("PUBLICATION_REPOSITORY").get()) }
+                              }
+                              filter { includeModule("com.commit451.nativestackblur", "nativestackblur") }
+                          }
+                          google()
+                          mavenCentral()
+                      }
+                  }
+                  rootProject.name = "NativeStackBlurConsumer"
+              ''',
+              "build.gradle.kts": '''
+                  plugins {
+                      alias(libs.plugins.androidLibrary)
+                      alias(libs.plugins.kotlinJvm) apply false
+                  }
+                  android {
+                      namespace = "com.commit451.nativestackblur.consumer"
+                      compileSdk {
+                          version = release(libs.versions.androidCompileSdk.get().toInt()) {
+                              minorApiLevel = libs.versions.androidCompileSdkMinor.get().toInt()
+                          }
+                      }
+                      defaultConfig { minSdk = libs.versions.androidMinSdkLibrary.get().toInt() }
+                      compileOptions {
+                          sourceCompatibility = JavaVersion.toVersion(libs.versions.javaBytecode.get())
+                          targetCompatibility = JavaVersion.toVersion(libs.versions.javaBytecode.get())
+                      }
+                  }
+                  java {
+                      toolchain { languageVersion = JavaLanguageVersion.of(libs.versions.javaToolchain.get().toInt()) }
+                  }
+                  dependencies { implementation("@coordinates@") }
+              '''.replace("@coordinates@", coordinates),
+              "gradle.properties": "android.useAndroidX=true\nandroid.builder.sdkDownload=true\n",
+              "src/main/AndroidManifest.xml": "<manifest />\n",
+              "src/main/java/consumer/JavaConsumer.java": '''
+                  package consumer;
+                  import android.graphics.Bitmap;
+                  import com.commit451.nativestackblur.NativeStackBlur;
+                  public class JavaConsumer {
+                      public static Bitmap blur(Bitmap bitmap) {
+                          return NativeStackBlur.process(bitmap, 10);
+                      }
+                  }
+              ''',
+              "src/main/kotlin/consumer/KotlinConsumer.kt": '''
+                  package consumer
+                  import android.graphics.Bitmap
+                  import com.commit451.nativestackblur.NativeStackBlur
+                  import com.enrique.stackblur.NativeBlurProcess
+                  fun blur(bitmap: Bitmap): Bitmap = NativeStackBlur.process(bitmap, 10)
+                  fun blurWithProcess(bitmap: Bitmap): Bitmap = NativeBlurProcess().blur(bitmap, 10f)
+              ''',
+          }
+          for name, content in files.items():
+              path = consumer / name
+              path.parent.mkdir(parents=True, exist_ok=True)
+              path.write_text(textwrap.dedent(content).lstrip(), encoding="utf-8")
+          PY
+          ./gradlew --project-dir "$RUNNER_TEMP/nativestackblur-consumer" \
+            --stacktrace --warning-mode all \
+            "-Dorg.gradle.java.installations.paths=$JAVA_HOME_11_X64,$JAVA_HOME" \
+            assembleDebug
+      - name: Retain build outputs and verification reports
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: NativeStackBlur-build
+          path: |
+            app/build/outputs/apk/
+            app/build/outputs/bundle/
+            nativestackblur/build/outputs/aar/
+            **/build/reports/lint-results*
+            **/build/test-results/**/*.xml
+            ${{ env.PUBLICATION_REPOSITORY }}/
+            ${{ runner.temp }}/nativestackblur-consumer/build/outputs/aar/

@@ -1,0 +1,24 @@
+[versions]
+agp = "9.5.3"
+kotlin = "2.5.0"
+mavenPublish = "0.37.0"
+appcompat = "1.8.0"
+coil = "2.7.0"
+androidCompileSdk = "37"
+androidCompileSdkMinor = "2"
+androidTargetSdk = "37"
+androidMinSdkApp = "23"
+androidMinSdkLibrary = "16"
+androidMinCompileSdkLibrary = "1"
+javaToolchain = "11"
+javaBytecode = "8"
+
+[libraries]
+appcompat = { module = "androidx.appcompat:appcompat", version.ref = "appcompat" }
+coil = { module = "io.coil-kt:coil", version.ref = "coil" }
+
+[plugins]
+androidApplication = { id = "com.android.application", version.ref = "agp" }
+androidLibrary = { id = "com.android.library", version.ref = "agp" }
+kotlinJvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
+mavenPublish = { id = "com.vanniktech.maven.publish", version.ref = "mavenPublish" }
